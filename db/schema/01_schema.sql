@@ -35,7 +35,9 @@ CREATE TABLE restaurant (
  description text NOT NULL,
  work_start time NOT NULL,
  work_end time NOT NULL,
- company_details text NOT NULL,
+ inn varchar(12) NOT NULL,
+ ogrn varchar(15) NOT NULL,
+ bank_account char(20) NOT NULL,
  rating numeric(3,2),
  status restaurant_status NOT NULL,
  CHECK (work_end > work_start),
@@ -43,7 +45,9 @@ CREATE TABLE restaurant (
 );
 CREATE TABLE courier (
  courier_id uuid PRIMARY KEY DEFAULT exts.uuid_generate_v4(),
- fio varchar(150) NOT NULL,
+ last_name varchar(60) NOT NULL,
+ first_name varchar(60) NOT NULL,
+ middle_name varchar(60),
  phone_number char(11) NOT NULL UNIQUE,
  status courier_status NOT NULL,
  hire_date date NOT NULL,
@@ -57,7 +61,7 @@ CREATE TABLE courier_pay (
  year int NOT NULL,
  month int NOT NULL,
  courier_id uuid NOT NULL REFERENCES courier(courier_id),
- amount numeric(14,2) NOT NULL,
+ amount numeric(8,2) NOT NULL,
  coefficient_used numeric(3,2) NOT NULL,
  PRIMARY KEY(year, month, courier_id),
  CHECK (month BETWEEN 1 AND 12),
@@ -72,17 +76,17 @@ CREATE TABLE product (
  product_id uuid PRIMARY KEY DEFAULT exts.uuid_generate_v4(),
  product_name varchar(150) NOT NULL,
  product_category_id uuid NOT NULL REFERENCES product_category(product_category_id),
- price numeric(12,2) NOT NULL CHECK (price >= 0),
+ price numeric(6,2) NOT NULL CHECK (price >= 0),
  restaurant_id uuid NOT NULL REFERENCES restaurant(restaurant_id),
  photo_url text,
  rating numeric(3,2) CHECK (rating BETWEEN 0 AND 5),
  status product_status NOT NULL,
  description text NOT NULL,
- UNIQUE(product_id, restaurant_id)
+ CHECK (length(btrim(product_name)) > 0)
 );
 CREATE TABLE "order" (
  order_id uuid PRIMARY KEY DEFAULT exts.uuid_generate_v4(),
- courier_id uuid NOT NULL REFERENCES courier(courier_id),
+ courier_id uuid REFERENCES courier(courier_id),
  client_id uuid NOT NULL REFERENCES client(client_id),
  address_id uuid NOT NULL REFERENCES address(address_id),
  restaurant_id uuid NOT NULL REFERENCES restaurant(restaurant_id),
@@ -92,17 +96,17 @@ CREATE TABLE "order" (
  commission numeric(14,2) NOT NULL,
  total_amount numeric(14,2) NOT NULL,
  status order_status NOT NULL,
- pay_status order_pay_status NOT NULL,
+ pay_status order_pay_status NOT NULL DEFAULT 'ожидает',
  description text NOT NULL,
  FOREIGN KEY (client_id, address_id) REFERENCES client_address(client_id, address_id),
- UNIQUE(order_id, restaurant_id),
  UNIQUE(order_id, client_id),
  CHECK (order_amount >= 0),
  CHECK (commission = round(order_amount * 0.10, 2)),
  CHECK (total_amount = order_amount + commission),
  CHECK (total_amount >= 1000),
  CHECK (delivery_timestamp IS NULL OR delivery_timestamp >= order_timestamp),
- CHECK ((status = 'доставлен' AND delivery_timestamp IS NOT NULL) OR status <> 'доставлен')
+ CHECK ((status = 'доставлен') = (delivery_timestamp IS NOT NULL)),
+ CHECK (status NOT IN ('в_доставке', 'доставлен') OR courier_id IS NOT NULL)
 );
 CREATE TABLE payment (
  payment_id uuid PRIMARY KEY DEFAULT exts.uuid_generate_v4(),
@@ -135,7 +139,7 @@ CREATE TABLE review (
 );
 
 -- Проверки связей между таблицами.
-CREATE FUNCTION check_order_product() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION check_order_product() RETURNS trigger LANGUAGE plpgsql SET search_path TO sakharov_food, pg_catalog AS $$
 BEGIN
  IF NOT EXISTS (
   SELECT 1 FROM "order" o JOIN product p ON p.product_id = NEW.product_id
@@ -146,7 +150,7 @@ END $$;
 CREATE TRIGGER order_product_check BEFORE INSERT OR UPDATE ON order_structure
  FOR EACH ROW EXECUTE FUNCTION check_order_product();
 
-CREATE FUNCTION check_payment() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION check_payment() RETURNS trigger LANGUAGE plpgsql SET search_path TO sakharov_food, pg_catalog AS $$
 BEGIN
  IF NOT EXISTS (SELECT 1 FROM "order" WHERE order_id = NEW.order_id AND total_amount = NEW.amount) THEN
   RAISE EXCEPTION 'Сумма платежа должна равняться сумме заказа'; END IF;
@@ -155,7 +159,7 @@ END $$;
 CREATE TRIGGER payment_amount_check BEFORE INSERT OR UPDATE ON payment
  FOR EACH ROW EXECUTE FUNCTION check_payment();
 
-CREATE FUNCTION refresh_order_payment() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION refresh_order_payment() RETURNS trigger LANGUAGE plpgsql SET search_path TO sakharov_food, pg_catalog AS $$
 DECLARE v_id uuid;
 BEGIN
  v_id := COALESCE(NEW.order_id, OLD.order_id);
@@ -177,7 +181,7 @@ END $$;
 CREATE TRIGGER payment_order_status AFTER INSERT OR UPDATE OR DELETE ON payment
  FOR EACH ROW EXECUTE FUNCTION refresh_order_payment();
 
-CREATE FUNCTION check_review_target() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION check_review_target() RETURNS trigger LANGUAGE plpgsql SET search_path TO sakharov_food, pg_catalog AS $$
 DECLARE v_rest uuid;
 BEGIN
  SELECT restaurant_id INTO v_rest FROM "order" WHERE order_id=NEW.order_id AND client_id=NEW.client_id;
@@ -193,3 +197,8 @@ BEGIN
 END $$;
 CREATE TRIGGER review_target_check BEFORE INSERT OR UPDATE ON review
  FOR EACH ROW EXECUTE FUNCTION check_review_target();
+
+-- Индексы по ключам поиска для повторных расчётов.
+CREATE INDEX review_target_idx ON review(entity_type,entity_id);
+CREATE INDEX payment_order_idx ON payment(order_id);
+CREATE INDEX order_delivered_courier_date_idx ON "order"(courier_id,delivery_timestamp) WHERE status='доставлен';
